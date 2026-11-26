@@ -92,14 +92,22 @@ func defaultHTTPClient() *http.Client {
 
 // NewManager returns a new instance of Manager.
 func NewManager(rawURL string, opts ...Option) (*Manager, error) {
-	u, err := url.Parse(rawURL)
+	urlTemplate, err := fasttemplate.NewTemplate(rawURL, "{{", "}}")
+	if err != nil {
+		return nil, ErrInvalidURL
+	}
+	// Validate the URL with placeholders replaced by a sample value: url.Parse
+	// rejects "{" in the host, so placeholders in the host part of a template
+	// (https://{{tenant}}.example.com/...) would never pass otherwise.
+	u, err := url.Parse(urlTemplate.ExecuteFuncString(func(w io.Writer, _ string) (int, error) {
+		return w.Write([]byte("placeholder"))
+	}))
 	if err != nil {
 		return nil, ErrInvalidURL
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return nil, fmt.Errorf("endpoint must have http:// or https:// scheme, got: %s", rawURL)
 	}
-	urlTemplate := fasttemplate.New(rawURL, "{{", "}}")
 
 	mng := &Manager{
 		url: urlTemplate,

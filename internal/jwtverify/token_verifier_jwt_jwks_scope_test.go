@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -76,6 +78,40 @@ func TestJWKSCacheKeyIsScopedToTemplatedEndpoint(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidToken)
 	require.Equal(t, int32(1), atomic.LoadInt32(&tenantBRequests),
 		"verifier must fetch tenant B's JWKS rather than reuse cached tenant A key")
+}
+
+// TestJWKSEndpointPlaceholderInHost checks that a JWKS endpoint template with
+// the placeholder in the host part of the URL is accepted and resolved from
+// the issuer, see https://github.com/centrifugal/centrifugo/issues/1341.
+func TestJWKSEndpointPlaceholderInHost(t *testing.T) {
+	const kid = "kid"
+
+	privateKey, publicKey := testRSAKey(t, 0)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/.well-known/jwks.json" {
+			http.NotFound(w, r)
+			return
+		}
+		writeRSAJWKS(t, w, publicKey, kid)
+	}))
+	defer ts.Close()
+	host := strings.TrimPrefix(ts.URL, "http://")
+
+	cfg := config.DefaultConfig()
+	cfgContainer, err := config.NewContainer(cfg)
+	require.NoError(t, err)
+
+	verifier, err := NewTokenVerifierJWT(VerifierConfig{
+		JWKSPublicEndpoint: "http://{{host}}/.well-known/jwks.json",
+		IssuerRegex:        `^http://(?P<host>` + regexp.QuoteMeta(host) + `)$`,
+	}, cfgContainer)
+	require.NoError(t, err)
+
+	token := getRSAIssuerConnToken(t, "user", "http://"+host, privateKey, kid)
+	ct, err := verifier.VerifyConnectToken(token, false)
+	require.NoError(t, err)
+	require.Equal(t, "user", ct.UserID)
 }
 
 func writeRSAJWKS(t *testing.T, w http.ResponseWriter, pubKey *rsa.PublicKey, kid string) {

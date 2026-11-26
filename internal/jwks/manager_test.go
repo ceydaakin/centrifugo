@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -672,4 +673,40 @@ func TestManagerDefaultTTL(t *testing.T) {
 	require.True(t, ok)
 	defer func() { _ = ttlCache.Stop() }()
 	require.Equal(t, _defaultTTL, ttlCache.ttl)
+}
+
+func TestNewManager_HostPlaceholder(t *testing.T) {
+	for _, rawURL := range []string{
+		"https://{{tenant}}.example.com/.well-known/jwks.json",
+		"https://{{host}}/protocol/openid-connect/certs",
+		"https://keycloak:443/{{realm}}/protocol/openid-connect/certs",
+	} {
+		_, err := NewManager(rawURL)
+		require.NoError(t, err, rawURL)
+	}
+	for _, rawURL := range []string{
+		"ftp://{{host}}/jwks.json",
+		"{{scheme}}://example.com/jwks.json",
+		"https://example.com:{{port}}x/jwks.json",
+	} {
+		_, err := NewManager(rawURL)
+		require.Error(t, err, rawURL)
+	}
+}
+
+func TestManagerFetchKey_HostPlaceholder(t *testing.T) {
+	kid := "test-kid"
+	_, pubKey, err := randomKeys(0)
+	require.NoError(t, err)
+
+	ts := httptest.NewServer(jwksHandler(testKey{kid, pubKey}))
+	defer ts.Close()
+
+	manager, err := NewManager("http://{{host}}/jwks.json")
+	require.NoError(t, err)
+
+	host := strings.TrimPrefix(ts.URL, "http://")
+	key, err := manager.FetchKey(context.Background(), kid, map[string]any{"host": host})
+	require.NoError(t, err)
+	require.Equal(t, kid, key.Kid)
 }
